@@ -160,11 +160,12 @@ function agentCommand(b) {
   if (b.agent === "codex") {
     const mode = b.permissions === "full" ? "--dangerously-bypass-approvals-and-sandbox"
       : b.permissions === "ask" ? "--sandbox workspace-write --ask-for-approval untrusted"
-      : "--sandbox workspace-write --ask-for-approval never";  // sandbox limits it; rules allow git
+      : "--sandbox workspace-write --ask-for-approval never";  // the sandbox is the limit
     // .git is read-only in workspace-write unless it is a writable root of its own (commits)
     const gitRoot = shq(`sandbox_workspace_write.writable_roots=[${JSON.stringify(path.join(expand(b.workdir), ".git"))}]`);
-    const flags = `${mode} -c ${gitRoot} --add-dir ${w} --add-dir ${home}`;
-    return `if grep -rqsF "\"cwd\":\"$PWD\"" ~/.codex/sessions; then exec codex resume --last ${flags}; else exec codex ${flags}; fi`;
+    // -c needs Codex's embedded mode; --no-daemon asks for it, so Codex shows no startup warning
+    const flags = `${mode} --no-daemon -c ${gitRoot} --add-dir ${w} --add-dir ${home}`;
+    return `if grep -rqsF '"cwd":"'"$PWD"'"' ~/.codex/sessions; then exec codex resume --last ${flags}; else exec codex ${flags}; fi`;
   }
   if (b.agent === "pi") {
     return `if ls -d ~/.pi/agent/sessions/*"$(pwd | tr / -)"* >/dev/null 2>&1; then exec pi --continue; else exec pi; fi`;
