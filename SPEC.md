@@ -10,8 +10,8 @@ loop. Bots are coding agents (Claude Code, Codex, pi) in kept herdr-core termina
   back after a reboot with its context (`--continue` / resume).
 - A **group** is a chat of 2–6 bots plus the human. A message that names `@bot` reaches that bot;
   `@all` reaches everyone in the group.
-- Bots run on a host machine (default `<host>`) and keep working while the
-  Mac is off. The Mac only shows the UI.
+- Bots run on a host machine (any herdr-core machine from `hc machine ls`) and keep working
+  while the Mac is off. The Mac only shows the UI.
 - Each bot picks its agent: `claude`, `codex` or `pi`.
 - Safe by default: no endless bot ping-pong, a daily budget, the human can pause anything.
 
@@ -24,7 +24,7 @@ loop. Bots are coding agents (Claude Code, Codex, pi) in kept herdr-core termina
 ## Architecture
 
 ```
- Mac (herdr-app)                         Host (host, herdr-core)
+ Mac (herdr-app)                         Host (herdr-core)
  ┌──────────────────────┐   hc --on      ┌───────────────────────────────────────────┐
  │ mod "bots"           │ ─────────────▶ │ ~/.herdr-bots/                            │
  │  groups, bots, chat, │  file read /   │   groups/<g>/group.json   members, rules  │
@@ -122,7 +122,8 @@ terminal does not.
   An input at the bottom sends as `human` (`bots say`).
 - Buttons: ⏸ pause group / bot, ▶ start, + new bot / group (form: name, agent, role template).
 - Notify on `@human` and on a bot `blocked`.
-- Settings in shared state: `bots.host` (default `<host>`).
+- Host: shared state `bots.host`, else `config.json` next to the installed mod (written by
+  `install.sh` from `config.sh`; neither is in git).
 
 ## Safety
 

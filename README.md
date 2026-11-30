@@ -8,8 +8,9 @@ you talk to them from the **Bots** tab. Design: [SPEC.md](SPEC.md).
 ## Install
 
 ```sh
-./install.sh                 # CLI + roles on <host>, mod in this Herdr app
-./install.sh <machine>       # another machine from `hc machine ls`, or `local`
+cp config.example.sh config.sh   # set BOTS_HOST: a machine from `hc machine ls` (not in git)
+./install.sh                     # CLI + roles on BOTS_HOST, mod in this Herdr app
+./install.sh <machine>           # another machine, or `local`
 herdr-app do tab.new '{"mod":"bots","name":"Bots"}'
 ```
 

@@ -1,14 +1,13 @@
 // Bots: groups of persistent agent bots (herdr-bots) as a tab.
 //
-// The bots, their router and their data live on a host machine (shared "bots.host",
-// default <host>). This mod only shows them: it runs the `bots` CLI there
-// through `exec(..., { on })` and never touches the files itself.
+// The bots, their router and their data live on a host machine: shared "bots.host", else the
+// "host" in this mod's config.json (written by install.sh, not in git; "" = this machine).
+// This mod only shows them: it runs the `bots` CLI there through `exec(..., { on })`.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, ScrollHandle } from "gpui-base";
-import { exec, theme, run, notify, checking, shared, spaces } from "herdr";
+import { exec, theme, run, notify, checking, shared, spaces, readTextFile, appHome } from "herdr";
 
-const DEFAULT_HOST = "<host>";
 const POLL_MS = 3000;
 const CHAT_LINES = 120;
 
@@ -32,20 +31,29 @@ export default class Bots extends View {
     this.input.on("submit", (_e, cx) => this.send(cx));
     this.scroll = ScrollHandle.new();
     try { this.seen = JSON.parse(localStorage.getItem("seenHuman") || "{}"); } catch { this.seen = {}; }
+    this.configHost = null;
     if (checking()) return;
-    this.refresh(cx);
-    cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
+    cx.spawn(async (cx) => {
+      try { this.configHost = JSON.parse(await readTextFile(`${appHome()}/mods/bots/config.json`) || "{}").host ?? null; }
+      catch (e) { this.error = `config.json: ${e.message ?? e}`; }
+      this.refresh(cx);
+      cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
+    });
   }
 
-  host() { return shared("bots.host") || DEFAULT_HOST; }
+  host() { return shared("bots.host") ?? this.configHost; }
+  hostLabel() { return this.host() || "this machine"; }
+  // Ids of things on the host: remote ones carry a "<host>/" prefix in this app.
+  hostId(x) { return this.host() ? `${this.host()}/${x}` : x; }
 
   // bash -lc: the agents and node are on the login PATH there. Arguments stay arguments ($1, $2…).
   sh(script, args = [], timeout = 20000) {
-    return exec("bash", ["-lc", script, "bots", ...args], { on: this.host(), timeout });
+    return exec("bash", ["-lc", script, "bots", ...args], { on: this.host() || null, timeout });
   }
 
   refresh(cx) {
     if (this.busy) return;
+    if (this.host() == null) { this.error = "No host: run ./install.sh <host>, or set shared \"bots.host\"."; cx.notify(); return; }
     this.busy = true;
     cx.spawn(async (cx) => {
       try {
@@ -66,7 +74,7 @@ export default class Bots extends View {
           }
         }
       } catch (e) {
-        this.error = `${this.host()}: ${e.message ?? e}`;
+        this.error = `${this.hostLabel()}: ${e.message ?? e}`;
       }
       this.busy = false;
       cx.notify();
@@ -90,11 +98,11 @@ export default class Bots extends View {
   // Bot terminals carry herdr.space=bots / herdr.tab=bots-<group>; Herdr would name them after a
   // folder ("lead"), so give the space and the group tabs their names.
   nameSpaces(groups) {
-    const sp = spaces().find((x) => x.id === `${this.host()}/bots`);
+    const sp = spaces().find((x) => x.id === this.hostId("bots"));
     if (!sp) return;
     if (sp.name !== "bots") run("space.rename", { id: sp.id, name: "bots" });
     for (const g of groups) {
-      const tab = sp.tabs.find((x) => x.id === `${this.host()}/bots-${g.name}`);
+      const tab = sp.tabs.find((x) => x.id === this.hostId(`bots-${g.name}`));
       if (tab && tab.name !== `#${g.name}`) run("tab.rename", { id: tab.id, name: `#${g.name}` });
     }
   }
@@ -121,7 +129,7 @@ export default class Bots extends View {
   }
 
   peek(b) {
-    if (b.terminal?.address) run("terminal.peek", { terminal: `${this.host()}/${b.terminal.address}` });
+    if (b.terminal?.address) run("terminal.peek", { terminal: this.hostId(b.terminal.address) });
   }
 
   // ---------- render ----------
@@ -151,7 +159,7 @@ export default class Bots extends View {
     const col = v_flex().w(250).flex_none().h_full().min_h(0).border_r(1).border_color(t.border).bg(t.chrome ?? t.surface)
       .child(h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child("Bots"))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.host()))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.hostLabel()))
         .child(this.button(t, "bots-start", "▶ Start", (cx) => this.act(cx, "bots start", [], "bots start"), "Start the router and every bot that is down")));
     if (this.error) col.child(div().p(12).text_size(12).text_color(t.blocked).child(this.error));
     if (!s) return col.child(div().p(12).text_color(t.dim).child(this.error ? "" : "Loading…"));
