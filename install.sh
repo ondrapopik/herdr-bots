@@ -21,7 +21,7 @@ echo "CLI: bots on $HOST"
 # The mod finds the host in its installed config.json (shared "bots.host" overrides it).
 APP="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 MOD_HOST="$HOST"; [ "$HOST" = "local" ] && MOD_HOST=""
-mkdir -p "$APP/mods/bots" && cp mods/bots/main.js mods/bots/mod.json "$APP/mods/bots/"
+mkdir -p "$APP/mods/bots" && cp mods/bots/*.js mods/bots/mod.json "$APP/mods/bots/"
 printf '{"host": "%s"}\n' "$MOD_HOST" > "$APP/mods/bots/config.json"
 herdr-app check "$APP/mods/bots"
 echo "Mod: herdr-app do tab.new '{\"mod\":\"bots\",\"name\":\"Bots\"}'"

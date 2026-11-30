@@ -37,6 +37,10 @@ Bots tab to peek at its terminal and answer. Afterwards they resume on their own
 - `@human` messages and limit warnings show as notifications.
 - ⏸ pauses a group (nothing is delivered); `bots pause <bot>` pauses one bot.
 - Click a bot to peek at its terminal; it is a normal agent session you can type into.
+- **⚙ Manage** opens a column on the right: the group's lead, members and limits; a bot's agent,
+  permissions, workdir and role text (start from a template, then edit; **Restart** applies it);
+  new bots and groups. Removed bots and groups go to `~/.herdr-bots/trash`. The same from the
+  shell: `bots role`, `bots set-bot`, `bots set-group`, `bots restart`, `bots rm-bot`, `bots rm-group`.
 
 ## How it works
 

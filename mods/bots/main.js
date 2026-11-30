@@ -7,6 +7,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView, ScrollHandle } from "gpui-base";
 import { exec, theme, run, notify, checking, shared, spaces, readTextFile, appHome } from "herdr";
+import { Manager } from "./manage.js";
 
 const POLL_MS = 3000;
 const CHAT_LINES = 120;
@@ -30,6 +31,8 @@ export default class Bots extends View {
     this.input = InputState.new({ placeholder: "Message to the lead… (Enter sends)" });
     this.input.on("submit", (_e, cx) => this.send(cx));
     this.scroll = ScrollHandle.new();
+    this.manage = false;
+    this.mgr = new Manager(this);
     try { this.seen = JSON.parse(localStorage.getItem("seenHuman") || "{}"); } catch { this.seen = {}; }
     this.configHost = null;
     if (checking()) return;
@@ -65,6 +68,7 @@ export default class Bots extends View {
         if (!gs.some((g) => g.name === this.sel)) this.sel = gs[0]?.name ?? null;
         this.notifyHuman(gs);
         this.nameSpaces(gs);
+        this.mgr.sync(cx);
         if (this.sel) {
           const c = await this.sh('bots log "$1" -n "$2" --json', [this.sel, String(CHAT_LINES)]);
           if (c.code === 0) {
@@ -120,11 +124,14 @@ export default class Bots extends View {
     });
   }
 
-  act(cx, script, args, label) {
+  // Runs a bots command on the host and shows its answer; `after` runs when it succeeded.
+  act(cx, script, args, label, after) {
     cx.spawn(async (cx) => {
       const r = await this.sh(script, args, 60000).catch((e) => ({ code: 1, stderr: String(e) }));
       notify({ title: label, body: (r.code === 0 ? r.stdout : r.stderr || r.stdout).trim().slice(0, 400), level: r.code === 0 ? "success" : "error" });
+      if (r.code === 0 && after) after(cx);
       this.refresh(cx);
+      cx.notify();
     });
   }
 
@@ -137,7 +144,8 @@ export default class Bots extends View {
     const t = theme();
     return h_flex().id("bots-root").size_full().bg(t.surface ?? t.background).text_size(13).text_color(t.foreground)
       .child(this.sidebar(t))
-      .child(this.chatView(t));
+      .child(this.chatView(t))
+      .when(this.manage && Boolean(this.status), (el) => el.child(this.mgr.render(t)));
   }
 
   button(t, id, label, onClick, tip) {
@@ -160,6 +168,7 @@ export default class Bots extends View {
       .child(h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child("Bots"))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(this.hostLabel()))
+        .child(this.button(t, "bots-manage", "⚙", (cx) => { this.manage = !this.manage; cx.notify(); }, "Manage groups and bots: roles, members, lead, limits"))
         .child(this.button(t, "bots-start", "▶ Start", (cx) => this.act(cx, "bots start", [], "bots start"), "Start the router and every bot that is down")));
     if (this.error) col.child(div().p(12).text_size(12).text_color(t.blocked).child(this.error));
     if (!s) return col.child(div().p(12).text_color(t.dim).child(this.error ? "" : "Loading…"));
@@ -174,7 +183,7 @@ export default class Bots extends View {
     for (const g of s.groups) {
       const selected = g.name === this.sel;
       list.child(h_flex().id(`g-${g.name}`).mx(6).mt(6).px(8).h(28).gap(6).items_center().rounded(6).cursor_pointer()
-        .bg(selected ? (t.selected ?? t.raised) : null).hover((x) => x.bg(t.hover ?? t.raised))
+        .when(selected, (el) => el.bg((t.selected ?? t.raised))).hover((x) => x.bg(t.hover ?? t.raised))
         .on_click((_e, cx) => { this.sel = g.name; this.chat = []; this.lastChatId = null; this.refresh(cx); cx.notify(); })
         .child(div().font_semibold().child(`#${g.name}`))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${g.today}/${g.dailyMessages} today`))
@@ -187,8 +196,8 @@ export default class Bots extends View {
         const st = b.paused ? "paused" : b.terminal?.state === "live" ? (b.terminal.status ?? "running") : "down";
         list.child(h_flex().id(`b-${g.name}-${m}`).mx(6).pl(22).pr(8).h(24).gap(8).items_center().rounded(6)
           .cursor_pointer().hover((x) => x.bg(t.hover ?? t.raised))
-          .tooltip(b.terminal ? `Peek at ${b.terminal.address}` : "Not running")
-          .on_click(() => this.peek(b))
+          .tooltip(this.manage ? "Edit in Manage" : b.terminal ? `Peek at ${b.terminal.address}` : "Not running")
+          .on_click((_e, cx) => { if (this.manage) { this.mgr.loadBot(cx, b.name); cx.notify(); } else this.peek(b); })
           .child(div().size(8).flex_none().rounded(4).bg(this.dotColor(t, b)))
           .child(div().child(`@${m}`).when(m === g.lead, (el) => el.font_semibold()))
           .child(div().text_size(11).text_color(t.dim).child(b.agent))

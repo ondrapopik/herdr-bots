@@ -115,9 +115,15 @@ You are **@${b.name}**, a persistent bot (herdr-bots). You keep running between 
   deploying, spending money).
 `;
 }
-function writeRoleFiles(b, roleText) {
+// The bot's role text lives in role.md (copied from a template, editable); AGENTS.md is built
+// from it plus the protocol.
+function roleText(b) {
+  try { return fs.readFileSync(p("bots", b.name, "role.md"), "utf8"); } catch { return roleTemplate(b.role); }
+}
+function writeRoleFiles(b, text = roleText(b)) {
   const dir = p("bots", b.name);
-  fs.writeFileSync(path.join(dir, "AGENTS.md"), `# @${b.name}\n\n${roleText.trim()}\n\n${protocol(b)}`);
+  fs.writeFileSync(path.join(dir, "role.md"), text.trim() + "\n");
+  fs.writeFileSync(path.join(dir, "AGENTS.md"), `# @${b.name}\n\n${text.trim()}\n\n${protocol(b)}`);
   const claudeMd = path.join(dir, "CLAUDE.md");
   try { fs.unlinkSync(claudeMd); } catch {}
   fs.symlinkSync("AGENTS.md", claudeMd);
@@ -262,6 +268,9 @@ function router() {
 
   function deliver() {
     const inflight = (state.inflight ??= {});
+    for (const name of [...Object.keys(state.queue), ...Object.keys(inflight)]) {
+      if (!bot(name)) { delete state.queue[name]; delete inflight[name]; }  // removed bot
+    }
     const waiting = Object.entries(state.queue).filter(([, q]) => q.length);
     if (!waiting.length && !Object.keys(inflight).length) return;
     const live = terminalsByName();
@@ -322,7 +331,14 @@ const USAGE = `bots — groups of persistent agent bots in herdr
   bots say <group> [--from <bot>|human] <text>
   bots log <group> [-n 20] [--json]
   bots whoami                    (inside a bot) its groups and members
-  bots refresh-roles             rewrite every bot's AGENTS.md and settings from its role template
+  bots refresh-roles             rewrite every bot's AGENTS.md and settings from its role.md
+  bots role <bot>                print the bot's role text
+  bots role <bot> --set [-- <text>]   set it (text, else stdin); --template <role> resets it from a template
+  bots set-bot <bot> [--agent] [--permissions] [--workdir]
+  bots set-group <group> [--lead <bot>] [--members a,b,c] [--max-hops N] [--daily N]
+  bots restart <bot>...          stop and start (applies role and settings changes)
+  bots rm-bot <bot> | bots rm-group <group>   moved to ~/.herdr-bots/trash
+  bots roles                     role templates (JSON)
   bots list | bots status --json
   bots router                    the delivery loop (bots start runs it)
 
@@ -414,6 +430,102 @@ function cmdSay({ pos, opt }) {
   console.log(`${msg.id} → ${msg.to.map((x) => "@" + x).join(", ") || "(nobody)"}`);
 }
 
+const roleNames = () => listDir(ROLES).filter((x) => x.endsWith(".md")).map((x) => x.replace(/\.md$/, ""));
+const saveBot = (b) => writeJson(p("bots", b.name, "bot.json"), b);
+const saveGroup = (g) => writeJson(p("groups", g.name, "group.json"), g);
+const restartNote = (b) => (terminalsByName()[`bot-${b.name}`] ? ` (bots restart ${b.name} to apply)` : "");
+
+function cmdRole({ pos, opt }) {
+  const b = needBot(pos[0]);
+  if (opt.template) {
+    const t = roleTemplate(opt.template);
+    b.role = opt.template; saveBot(b); writeRoleFiles(b, t);
+    return console.log(`@${b.name}: role reset from template ${opt.template}${restartNote(b)}`);
+  }
+  if (!opt.set) return process.stdout.write(roleText(b).trim() + "\n");
+  const text = pos.length > 1 ? pos.slice(1).join(" ") : fs.readFileSync(0, "utf8");
+  if (!text.trim()) die("empty role");
+  writeRoleFiles(b, text);
+  console.log(`@${b.name}: role updated${restartNote(b)}`);
+}
+
+function cmdSetBot({ pos, opt }) {
+  const b = needBot(pos[0]);
+  if (opt.agent !== undefined) {
+    if (!AGENTS.includes(opt.agent)) die(`--agent: ${AGENTS.join(", ")}`);
+    if (opt.agent !== b.agent) { b.agent = opt.agent; delete b.session; }
+  }
+  if (opt.permissions !== undefined) {
+    if (!PERMS.includes(opt.permissions)) die(`--permissions: ${PERMS.join(", ")}`);
+    b.permissions = opt.permissions;
+  }
+  if (opt.workdir !== undefined) {
+    const w = expand(String(opt.workdir));
+    if (!fs.existsSync(w)) die(`no folder ${w}`);
+    b.workdir = w;
+    const link = p("bots", b.name, "work");
+    try { fs.unlinkSync(link); } catch {}
+    fs.symlinkSync(w, link);
+  }
+  saveBot(b); writeRoleFiles(b);
+  console.log(`@${b.name}: ${b.agent}, ${b.permissions}, ${b.workdir}${restartNote(b)}`);
+}
+
+function cmdSetGroup({ pos, opt }) {
+  const g = needGroup(pos[0]);
+  if (opt.members !== undefined) {
+    const members = [...new Set(String(opt.members).split(",").map((x) => x.trim()).filter(Boolean))];
+    if (!members.length) die("a group needs at least one bot");
+    members.forEach(needBot);
+    for (const b of bots()) {
+      const want = members.includes(b.name), has = b.groups.includes(g.name);
+      if (want && !has) { b.groups.push(g.name); saveBot(b); }
+      if (!want && has) { b.groups = b.groups.filter((x) => x !== g.name); saveBot(b); }
+    }
+    g.members = members;
+    if (!members.includes(g.lead) && opt.lead === undefined) g.lead = members[0];
+  }
+  if (opt.lead !== undefined) {
+    if (!g.members.includes(opt.lead)) die("--lead must be a member");
+    g.lead = opt.lead;
+  }
+  for (const [k, key] of [["max-hops", "maxHops"], ["daily", "dailyMessages"]]) {
+    if (opt[k] === undefined) continue;
+    const n = Number(opt[k]);
+    if (!Number.isInteger(n) || n < 1) die(`--${k}: a whole number ≥ 1`);
+    g[key] = n;
+  }
+  saveGroup(g);
+  console.log(`#${g.name}: ${g.members.map((m) => (m === g.lead ? `@${m} (lead)` : `@${m}`)).join(", ")}, max hops ${g.maxHops}, daily ${g.dailyMessages}`);
+}
+
+function toTrash(dir, name) {
+  const dest = p("trash", `${name}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.renameSync(dir, dest);
+  return dest;
+}
+
+function cmdRmBot({ pos }) {
+  const b = needBot(pos[0]);
+  const leads = groups().filter((g) => g.lead === b.name && g.members.length > 1);
+  if (leads.length) die(`@${b.name} leads ${leads.map((g) => "#" + g.name).join(", ")}; pick another lead first`);
+  for (const g of groups()) {
+    if (!g.members.includes(b.name)) continue;
+    if (g.members.length === 1) die(`@${b.name} is the only member of #${g.name}; remove the group first`);
+    g.members = g.members.filter((x) => x !== b.name); saveGroup(g);
+  }
+  const t = terminalsByName()[`bot-${b.name}`];
+  if (t) { hc(["kill", t.address]); hc(["rm", t.address]); }
+  console.log(`@${b.name}: removed (${toTrash(p("bots", b.name), b.name)})`);
+}
+
+function cmdRmGroup({ pos }) {
+  const g = needGroup(pos[0]);
+  for (const b of bots()) if (b.groups.includes(g.name)) { b.groups = b.groups.filter((x) => x !== g.name); saveBot(b); }
+  console.log(`#${g.name}: removed (${toTrash(p("groups", g.name), "group-" + g.name)})`);
+}
+
 function cmdLog({ pos, opt }) {
   const g = needGroup(pos[0]);
   const n = Number(opt.n ?? 20);
@@ -441,6 +553,7 @@ function status() {
   const r = live["bots-router"];
   return {
     home: HOME,
+    roles: roleNames(),
     router: r ? { address: r.address, state: r.state === "live" && !routerAlive() ? "stalled" : r.state } : null,
     groups: groups().map((g) => {
       const { msgs, lines } = readChat(g.name);
@@ -480,7 +593,14 @@ switch (cmd) {
   case "say": cmdSay(args); break;
   case "log": cmdLog(args); break;
   case "whoami": cmdWhoami(); break;
-  case "refresh-roles": for (const b of bots()) { writeRoleFiles(b, roleTemplate(b.role)); console.log(`@${b.name}: role files rewritten`); } break;
+  case "refresh-roles": for (const b of bots()) { writeRoleFiles(b); console.log(`@${b.name}: role files rewritten`); } break;
+  case "role": cmdRole(args); break;
+  case "set-bot": cmdSetBot(args); break;
+  case "set-group": cmdSetGroup(args); break;
+  case "restart": cmdStop(args); cmdStart(args); break;
+  case "rm-bot": cmdRmBot(args); break;
+  case "rm-group": cmdRmGroup(args); break;
+  case "roles": console.log(JSON.stringify(roleNames())); break;
   case "list": case "status": cmdList(args); break;
   case "router": router(); break;
   default: console.log(USAGE); if (cmd && cmd !== "help" && cmd !== "--help") process.exit(1);

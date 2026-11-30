@@ -123,7 +123,11 @@ terminal does not.
   unread count. Click a bot → `terminal.peek` its terminal.
 - Right: the chat of the group, Markdown, `@mentions` highlighted, `system` messages dimmed.
   An input at the bottom sends as `human` (`bots say`).
-- Buttons: ⏸ pause group / bot, ▶ start, + new bot / group (form: name, agent, role template).
+- Buttons: ⏸ pause group / bot, ▶ start, ⚙ Manage.
+- Manage column (`manage.js`): group lead, members, limits, remove; a bot's agent, permissions,
+  workdir, role text (`bots/<b>/role.md`, from a template, editable; `AGENTS.md` = role + protocol),
+  restart, remove; new bot (joins the group and starts); new group. Every change is a `bots`
+  command; removing moves the folder to `trash/`.
 - Notify on `@human` and on a bot `blocked`.
 - Host: shared state `bots.host`, else `config.json` next to the installed mod (written by
   `install.sh` from `config.sh`; neither is in git).
