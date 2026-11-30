@@ -102,8 +102,10 @@ terminal does not.
 - Watches every `chat.jsonl` (fs.watch + 5 s poll fallback), keeps an offset per group in
   `router-state.json`.
 - For each new message, for each recipient bot:
-  - skip if the group or bot is paused, `hop > maxHops`, or the daily count is over → write a
-    `system` message into the chat saying why;
+  - skip if the group or bot is paused or the daily count is over → write a `system` message
+    into the chat saying why;
+  - `hop > maxHops`: deliver only to the lead (so results reach it and the human); other
+    recipients are held with a `system` message, which ends a bot-to-bot loop;
   - queue it; deliver with `hc send --if idle bot-<b> "<from @group>: text (reply with bots say <group> …)"`;
     a busy bot gets the queue merged into one message when it turns idle (`hc wait` or poll status).
 - In flight: after a delivery the router remembers the bot's terminal and turn; the delivery is
@@ -128,8 +130,8 @@ terminal does not.
 
 ## Safety
 
-- `maxHops` (default 6) and `dailyMessages` (default 200) per group; over the limit → paused
-  with a `system` message, the human resumes.
+- `maxHops` (default 6): past it only the lead gets the message. `dailyMessages` (default 200)
+  per group: over it → paused with a `system` message, the human resumes.
 - Default permissions (`workdir`): bots never wait for approval of routine work.
   - `claude`: `--permission-mode auto` (classifier); `git push`, `sudo` ask. Claude's bwrap
     sandbox was the first choice but fails on Ubuntu (AppArmor restricts the nested user

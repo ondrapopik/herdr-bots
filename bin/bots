@@ -240,13 +240,19 @@ function router() {
           }
           continue;
         }
-        if (m.hop > g.maxHops) {
-          system(g.name, `Hop limit (${g.maxHops}) reached on ${m.id} from @${m.from}; not delivered. @human please decide how to continue.`);
-          log(`#${g.name} ${m.id} over hop limit`);
-          continue;
+        // Over the hop limit a message still reaches the lead (and @human, who reads the chat), so
+        // results get reported; hand-offs between the other bots stop there, which ends a loop.
+        const over = m.hop > g.maxHops;
+        if (over) {
+          const held = (m.to ?? []).filter((x) => x !== "human" && x !== g.lead && x !== m.from);
+          if (held.length) {
+            system(g.name, `Hop limit (${g.maxHops}) reached on ${m.id} from @${m.from}: not delivered to ${held.map((x) => "@" + x).join(", ")}. @human please decide how to continue.`);
+            log(`#${g.name} ${m.id} over hop limit, held for ${held.join(", ")}`);
+          }
         }
         for (const to of m.to ?? []) {
           if (to === "human" || to === m.from || !g.members.includes(to)) continue;
+          if (over && to !== g.lead) continue;
           (state.queue[to] ??= []).push({ group: g.name, id: m.id, from: m.from, hop: m.hop, text: m.text });
         }
       }

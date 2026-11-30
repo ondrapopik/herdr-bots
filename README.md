@@ -47,8 +47,9 @@ Bots tab to peek at its terminal and answer. Afterwards they resume on their own
 | bot | host, kept terminal `bot-<name>` | agent in `~/.herdr-bots/bots/<name>/` (role `AGENTS.md`, `memory/`, `work` → workdir) |
 | mod `bots` | Herdr app | groups, bot status, chat, input; runs the CLI on the host |
 
-Data: `~/.herdr-bots/` on the host. Limits per group: `maxHops` (a reply chain longer than this
-is not delivered) and `dailyMessages` (over it, the group pauses).
+Data: `~/.herdr-bots/` on the host. Limits per group: `maxHops` (past this reply-chain length a
+message reaches only the lead, so results still get reported but hand-offs stop) and
+`dailyMessages` (over it, the group pauses).
 
 **Permissions** (`--permissions`, default `workdir`):
 
