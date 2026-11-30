@@ -1,0 +1,458 @@
+#!/usr/bin/env node
+// herdr-bots: groups of persistent agent bots in herdr-core terminals.
+// One file, no dependencies. Data lives in $BOTS_HOME (default ~/.herdr-bots).
+"use strict";
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const { spawnSync } = require("child_process");
+
+const HOME = process.env.BOTS_HOME || path.join(os.homedir(), ".herdr-bots");
+const ROLES = path.join(HOME, "roles");
+const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
+const AGENTS = ["claude", "codex", "pi"];
+const PERMS = ["workdir", "ask", "full"];
+const TICK_MS = 2000;
+
+// ---------- helpers ----------
+const die = (msg) => { process.stderr.write(`bots: ${msg}\n`); process.exit(1); };
+const p = (...xs) => path.join(HOME, ...xs);
+const readJson = (f, dflt) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return dflt; } };
+function writeJson(f, v) {
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = `${f}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(v, null, 2) + "\n");
+  fs.renameSync(tmp, f);
+}
+const expand = (d) => (d && d.startsWith("~") ? path.join(os.homedir(), d.slice(1)) : d);
+const today = () => new Date().toISOString().slice(0, 10);
+const listDir = (d) => { try { return fs.readdirSync(d).filter((n) => !n.startsWith(".")).sort(); } catch { return []; } };
+
+const bot = (n) => readJson(p("bots", n, "bot.json"), null);
+const group = (g) => readJson(p("groups", g, "group.json"), null);
+const bots = () => listDir(p("bots")).map(bot).filter(Boolean);
+const groups = () => listDir(p("groups")).map(group).filter(Boolean);
+const needBot = (n) => bot(n) || die(`no bot "${n}" (bots list)`);
+const needGroup = (g) => group(g) || die(`no group "${g}" (bots list)`);
+
+function parseArgs(argv) {
+  const pos = [], opt = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--") { pos.push(...argv.slice(i + 1)); break; }
+    if (a.startsWith("--")) {
+      const [k, v] = a.slice(2).split("=", 2);
+      if (v !== undefined) opt[k] = v;
+      else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) opt[k] = argv[++i];
+      else opt[k] = true;
+    } else if (a === "-n" && i + 1 < argv.length) opt.n = argv[++i];
+    else pos.push(a);
+  }
+  return { pos, opt };
+}
+
+function hc(args, { json = true } = {}) {
+  const r = spawnSync("hc", json ? [...args, "--json"] : args, { encoding: "utf8" });
+  if (r.error) die(`hc: ${r.error.message}`);
+  let out = null;
+  if (json) { try { out = JSON.parse(r.stdout); } catch {} }
+  return { code: r.status, out, stdout: r.stdout, stderr: r.stderr };
+}
+function terminalsByName() {
+  const r = hc(["ls"]);
+  const m = {};
+  for (const t of r.out?.terminals ?? []) if (t.name) m[t.name] = t;
+  return m;
+}
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+// ---------- chat ----------
+const chatFile = (g) => p("groups", g, "chat.jsonl");
+function readChat(g, from = 0) {
+  let text = "";
+  try { text = fs.readFileSync(chatFile(g), "utf8"); } catch { return { msgs: [], lines: 0 }; }
+  const lines = text.split("\n").filter(Boolean);
+  const msgs = [];
+  for (let i = from; i < lines.length; i++) { try { msgs.push(JSON.parse(lines[i])); } catch {} }
+  return { msgs, lines: lines.length };
+}
+function appendChat(g, m) {
+  const { lines } = readChat(g);
+  const msg = { id: `m${lines + 1}`, ts: new Date().toISOString(), ...m };
+  fs.appendFileSync(chatFile(g), JSON.stringify(msg) + "\n");
+  return msg;
+}
+function recipients(g, from, text) {
+  const members = g.members;
+  const named = new Set();
+  for (const [, n] of text.matchAll(/@([a-z0-9][a-z0-9_-]*)/gi)) {
+    const k = n.toLowerCase();
+    if (k === "all") members.forEach((x) => named.add(x));
+    else if (k === "human" || members.includes(k)) named.add(k);
+  }
+  named.delete(from);
+  if (named.size === 0 && from !== g.lead && from !== "system") named.add(g.lead);
+  return [...named];
+}
+
+// ---------- role files ----------
+function protocol(b) {
+  return `## How you work with the others
+
+You are **@${b.name}**, a persistent bot (herdr-bots). You keep running between tasks.
+
+- Messages from your group arrive in this terminal as \`[bots] #<group> from @<name>\`.
+- \`bots whoami\` shows your groups and their members; \`bots log <group>\` shows recent history.
+- Talk **only** with \`bots say <group> "text"\`. Mention \`@name\` to address a bot, \`@human\` to
+  ask the person, \`@all\` for everyone. Without a mention, the message goes to the group lead.
+- Keep messages short: what you did, what you need, who is next. Don't send acknowledgements or
+  thanks; when your part is done and nobody needs to act, send nothing.
+- Your work happens in \`${b.workdir}\`.
+- Keep anything worth remembering across restarts in \`${p("bots", b.name, "memory")}/*.md\`; read it when you start.
+- Ask \`@human\` before anything irreversible or outside the workdir (deleting data, pushing,
+  deploying, spending money).
+`;
+}
+function writeRoleFiles(b, roleText) {
+  const dir = p("bots", b.name);
+  fs.writeFileSync(path.join(dir, "AGENTS.md"), `# @${b.name}\n\n${roleText.trim()}\n\n${protocol(b)}`);
+  const claudeMd = path.join(dir, "CLAUDE.md");
+  try { fs.unlinkSync(claudeMd); } catch {}
+  fs.symlinkSync("AGENTS.md", claudeMd);
+  if (b.agent === "claude") {
+    const allow = b.permissions === "ask" ? ["Bash(bots:*)"] : [
+      "Bash(bots:*)", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)",
+      "Bash(git commit:*)", "Bash(git checkout:*)", "Bash(git switch:*)", "Bash(git branch:*)",
+      "Bash(ls:*)", "Bash(cat:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(find:*)", "Bash(mkdir:*)",
+      "Bash(node:*)", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(npx:*)", "Bash(python3:*)",
+      "Bash(pytest:*)", "Bash(make:*)",
+    ];
+    writeJson(path.join(dir, ".claude", "settings.json"), {
+      permissions: {
+        additionalDirectories: [p("bots", b.name)],
+        allow,
+        ask: ["Bash(git push:*)", "Bash(sudo:*)"],
+      },
+    });
+  }
+}
+function roleTemplate(role) {
+  const f = path.join(ROLES, `${role}.md`);
+  if (fs.existsSync(f)) return fs.readFileSync(f, "utf8");
+  if (fs.existsSync(role)) return fs.readFileSync(role, "utf8");
+  die(`no role "${role}" (roles: ${listDir(ROLES).map((x) => x.replace(/\.md$/, "")).join(", ")})`);
+}
+
+// ---------- agent command ----------
+// Each branch execs the agent, so it is the terminal's program and Herdr sees its status.
+// Resume when the agent has a session for this folder, else start fresh.
+function agentCommand(b) {
+  const w = shq(expand(b.workdir)), home = shq(HOME);
+  if (b.agent === "claude") {
+    // Claude runs in the workdir (so git and tests need no `cd`), with the role appended to its
+    // system prompt, the bot's settings, and its own session id (several bots share the workdir).
+    const mode = b.permissions === "full" ? "--dangerously-skip-permissions"
+      : b.permissions === "ask" ? "" : "--permission-mode auto";  // classifier approves routine work, stops risky actions
+    const dir = p("bots", b.name), sid = b.session;
+    const base = `claude ${mode} --settings ${shq(path.join(dir, ".claude", "settings.json"))} --append-system-prompt "$(cat ${shq(path.join(dir, "AGENTS.md"))})"`;
+    return `if ls ~/.claude/projects/*/${sid}.jsonl >/dev/null 2>&1; then exec ${base} --resume ${sid}; else exec ${base} --session-id ${sid}; fi`;
+  }
+  if (b.agent === "codex") {
+    const mode = b.permissions === "full" ? "--dangerously-bypass-approvals-and-sandbox"
+      : b.permissions === "ask" ? "--sandbox workspace-write --ask-for-approval untrusted"
+      : "--sandbox workspace-write --ask-for-approval never";  // sandbox limits it; rules allow git
+    // .git is read-only in workspace-write unless it is a writable root of its own (commits)
+    const gitRoot = shq(`sandbox_workspace_write.writable_roots=[${JSON.stringify(path.join(expand(b.workdir), ".git"))}]`);
+    const flags = `${mode} -c ${gitRoot} --add-dir ${w} --add-dir ${home}`;
+    return `if grep -rqsF "\"cwd\":\"$PWD\"" ~/.codex/sessions; then exec codex resume --last ${flags}; else exec codex ${flags}; fi`;
+  }
+  if (b.agent === "pi") {
+    return `if ls -d ~/.pi/agent/sessions/*"$(pwd | tr / -)"* >/dev/null 2>&1; then exec pi --continue; else exec pi; fi`;
+  }
+  die(`unknown agent ${b.agent}`);
+}
+
+// Is our launch still the terminal's program? A terminal that keep recovered after a crash or
+// reboot runs a plain shell instead (its argv no longer carries BOTS_BOT).
+function ourLaunch(address) {
+  const r = hc(["get", address]);
+  return (r.out?.argv ?? []).join(" ").includes("BOTS_BOT=");
+}
+
+function startBot(b, live) {
+  const t = live[`bot-${b.name}`];
+  if (t && t.state === "live") {
+    if (ourLaunch(t.address)) return `@${b.name}: running (${t.address})`;
+    hc(["kill", t.address]); hc(["rm", t.address]);
+  }
+  if (b.agent === "claude" && !b.session) { b.session = require("crypto").randomUUID(); writeJson(p("bots", b.name, "bot.json"), b); }
+  const tab = b.groups[0] || b.name;
+  const cwd = b.agent === "claude" ? expand(b.workdir) : p("bots", b.name);
+  const cmd = `export BOTS_BOT=${shq(b.name)}; ${agentCommand(b)}`;
+  const r = hc(["run", "--bg", "--keep", "--no-parent", "--name", `bot-${b.name}`, "--cwd", cwd,
+    "--label", `bots.bot=${b.name}`, "--label", "herdr.space=bots", "--label", `herdr.tab=bots-${tab}`,
+    "--", "bash", "-lc", cmd]);
+  if (r.code !== 0) return `@${b.name}: failed: ${(r.stderr || r.stdout).trim()}`;
+  return `@${b.name}: started (${r.out?.address ?? "?"})`;
+}
+
+function startRouter(live) {
+  const t = live["bots-router"];
+  if (t && t.state === "live" && routerAlive()) return `router: running (${t.address})`;
+  if (t) { hc(["kill", t.address]); hc(["rm", t.address]); }
+  const self = path.resolve(process.argv[1]);
+  const r = hc(["run", "--bg", "--keep", "--no-parent", "--name", "bots-router", "--cwd", HOME,
+    "--label", "bots.router=1", "--", "bash", "-lc", `exec ${shq(self)} router`]);
+  return r.code === 0 ? `router: started (${r.out?.address ?? "?"})` : `router: failed: ${r.stderr.trim()}`;
+}
+
+// ---------- router ----------
+const HEARTBEAT = () => p("router-heartbeat");
+function routerAlive() {
+  try { return Date.now() - fs.statSync(HEARTBEAT()).mtimeMs < 5 * TICK_MS; } catch { return false; }
+}
+function router() {
+  const stateFile = p("router-state.json");
+  const state = readJson(stateFile, { offsets: {}, queue: {}, daily: {} });
+  const save = () => writeJson(stateFile, state);
+  const log = (s) => process.stdout.write(`${new Date().toTimeString().slice(0, 8)} ${s}\n`);
+  log(`router on ${HOME}`);
+
+  const system = (g, text) => appendChat(g, { from: "system", to: ["human"], text, hop: 0 });
+
+  function ingest() {
+    for (const g of groups()) {
+      const off = state.offsets[g.name] ?? 0;
+      const { msgs, lines } = readChat(g.name, off);
+      state.offsets[g.name] = lines;
+      for (const m of msgs) {
+        if (m.from === "system") continue;
+        const day = (state.daily[today()] ??= {});
+        if (m.from !== "human") day[g.name] = (day[g.name] ?? 0) + 1;
+        if (m.from !== "human" && day[g.name] > g.dailyMessages) {
+          if (!g.paused) {
+            g.paused = true; writeJson(p("groups", g.name, "group.json"), g);
+            system(g.name, `Daily limit of ${g.dailyMessages} bot messages reached; group paused. @human resume with: bots resume ${g.name}`);
+            log(`#${g.name} paused: daily limit`);
+          }
+          continue;
+        }
+        if (m.hop > g.maxHops) {
+          system(g.name, `Hop limit (${g.maxHops}) reached on ${m.id} from @${m.from}; not delivered. @human please decide how to continue.`);
+          log(`#${g.name} ${m.id} over hop limit`);
+          continue;
+        }
+        for (const to of m.to ?? []) {
+          if (to === "human" || to === m.from || !g.members.includes(to)) continue;
+          (state.queue[to] ??= []).push({ group: g.name, id: m.id, from: m.from, hop: m.hop, text: m.text });
+        }
+      }
+    }
+    for (const d of Object.keys(state.daily)) if (d < today()) delete state.daily[d];
+  }
+
+  function deliver() {
+    const waiting = Object.entries(state.queue).filter(([, q]) => q.length);
+    if (!waiting.length) return;
+    const live = terminalsByName();
+    for (const [name, q] of waiting) {
+      const b = bot(name);
+      if (!b) { delete state.queue[name]; continue; }
+      if (b.paused) continue;
+      const ready = q.filter((m) => !group(m.group)?.paused);
+      if (!ready.length) continue;
+      const t = live[`bot-${name}`];
+      // "done" = finished while nobody looked; as free as "idle" (which it becomes once seen)
+      if (!t || t.state !== "live" || (t.status !== "idle" && t.status !== "done")) continue;
+      const body = ready.map((m) => `[bots] #${m.group} from @${m.from} (${m.id}, hop ${m.hop}):\n${m.text}`).join("\n\n");
+      const gs = [...new Set(ready.map((m) => m.group))];
+      const text = `${body}\n\n(Reply with: bots say ${gs[0]} "..." — mention @name to hand off, @human to ask the person.)`;
+      const r = hc(t.status === "idle" ? ["send", "--if", "idle", t.address, text] : ["send", t.address, text]);
+      if (r.code === 0) {
+        state.queue[name] = q.filter((m) => !ready.includes(m));
+        log(`→ @${name}: ${ready.map((m) => m.id).join(", ")}`);
+      }
+    }
+  }
+
+  const tick = () => {
+    try { ingest(); deliver(); save(); fs.writeFileSync(HEARTBEAT(), String(process.pid)); } catch (e) { log(`error: ${e.stack || e}`); }
+  };
+  tick();
+  setInterval(tick, TICK_MS);
+}
+
+// ---------- commands ----------
+const USAGE = `bots — groups of persistent agent bots in herdr
+
+  bots new-bot <name> --agent claude|codex|pi --role <role|file> [--workdir <dir>] [--permissions workdir|ask|full]
+  bots new-group <group> <bot>... [--lead <bot>] [--max-hops 6] [--daily 200]
+  bots start [<bot>...]          start bots (all when none given) and the router
+  bots stop <bot>...             end a bot's terminal
+  bots pause|resume <group|bot>
+  bots say <group> [--from <bot>|human] <text>
+  bots log <group> [-n 20] [--json]
+  bots whoami                    (inside a bot) its groups and members
+  bots refresh-roles             rewrite every bot's AGENTS.md and settings from its role template
+  bots list | bots status --json
+  bots router                    the delivery loop (bots start runs it)
+
+Data: ${HOME}`;
+
+function cmdNewBot({ pos, opt }) {
+  const name = pos[0];
+  if (!name || !NAME_RE.test(name)) die("name: a-z 0-9 - _, up to 24 chars");
+  if (bot(name)) die(`bot "${name}" exists`);
+  const agent = opt.agent ?? "claude";
+  if (!AGENTS.includes(agent)) die(`--agent: ${AGENTS.join(", ")}`);
+  const permissions = opt.permissions ?? "workdir";
+  if (!PERMS.includes(permissions)) die(`--permissions: ${PERMS.join(", ")}`);
+  const role = roleTemplate(opt.role ?? "dev");
+  const workdir = expand(opt.workdir ?? path.join(os.homedir(), "herdr-bots-work"));
+  fs.mkdirSync(workdir, { recursive: true });
+  const dir = p("bots", name);
+  fs.mkdirSync(path.join(dir, "memory"), { recursive: true });
+  try { fs.symlinkSync(workdir, path.join(dir, "work")); } catch {}
+  const b = { name, agent, role: opt.role ?? "dev", workdir, permissions, groups: [], paused: false };
+  writeJson(path.join(dir, "bot.json"), b);
+  writeRoleFiles(b, role);
+  console.log(`@${name}: ${agent}, role ${b.role}, workdir ${workdir}`);
+}
+
+function cmdNewGroup({ pos, opt }) {
+  const [name, ...members] = pos;
+  if (!name || !NAME_RE.test(name)) die("group name: a-z 0-9 - _, up to 24 chars");
+  if (group(name)) die(`group "${name}" exists`);
+  if (members.length < 1) die("a group needs at least one bot");
+  members.forEach(needBot);
+  const lead = opt.lead ?? members[0];
+  if (!members.includes(lead)) die("--lead must be a member");
+  const g = { name, members, lead, maxHops: Number(opt["max-hops"] ?? 6), dailyMessages: Number(opt.daily ?? 200), paused: false };
+  writeJson(p("groups", name, "group.json"), g);
+  fs.closeSync(fs.openSync(chatFile(name), "a"));
+  for (const m of members) {
+    const b = bot(m);
+    if (!b.groups.includes(name)) { b.groups.push(name); writeJson(p("bots", m, "bot.json"), b); }
+  }
+  console.log(`#${name}: ${members.map((m) => (m === lead ? `@${m} (lead)` : `@${m}`)).join(", ")}`);
+}
+
+function cmdStart({ pos }) {
+  fs.mkdirSync(HOME, { recursive: true });
+  const live = terminalsByName();
+  console.log(startRouter(live));
+  const list = pos.length ? pos.map(needBot) : bots();
+  for (const b of list) console.log(startBot(b, live));
+}
+
+function cmdStop({ pos }) {
+  const live = terminalsByName();
+  for (const n of pos) {
+    needBot(n);
+    const t = live[`bot-${n}`];
+    if (!t) { console.log(`@${n}: not running`); continue; }
+    hc(["kill", t.address]); hc(["rm", t.address]);
+    console.log(`@${n}: stopped`);
+  }
+}
+
+function cmdPause({ pos }, paused) {
+  for (const n of pos) {
+    const g = group(n), b = g ? null : bot(n);
+    if (!g && !b) die(`no group or bot "${n}"`);
+    const v = g || b;
+    v.paused = paused;
+    writeJson(g ? p("groups", n, "group.json") : p("bots", n, "bot.json"), v);
+    console.log(`${g ? "#" : "@"}${n}: ${paused ? "paused" : "resumed"}`);
+    if (g && !paused) appendChat(n, { from: "system", to: [], text: "Group resumed.", hop: 0 });
+  }
+}
+
+function cmdSay({ pos, opt }) {
+  const [gname, ...words] = pos;
+  const g = needGroup(gname);
+  const from = (opt.from ?? process.env.BOTS_BOT ?? "human").toLowerCase();
+  if (from !== "human" && !g.members.includes(from)) die(`@${from} is not in #${g.name}`);
+  const text = words.join(" ").trim();
+  if (!text) die("nothing to say");
+  let hop = 0;
+  if (from !== "human") {
+    const { msgs } = readChat(g.name);
+    const last = [...msgs].reverse().find((m) => (m.to ?? []).includes(from));
+    hop = (last?.hop ?? 0) + 1;
+  }
+  const msg = appendChat(g.name, { from, to: recipients(g, from, text), text, hop });
+  console.log(`${msg.id} → ${msg.to.map((x) => "@" + x).join(", ") || "(nobody)"}`);
+}
+
+function cmdLog({ pos, opt }) {
+  const g = needGroup(pos[0]);
+  const n = Number(opt.n ?? 20);
+  const msgs = readChat(g.name).msgs.slice(-n);
+  if (opt.json) return console.log(JSON.stringify(msgs));
+  for (const m of msgs) console.log(`${m.id} ${m.ts.slice(11, 16)} @${m.from} → ${(m.to ?? []).map((x) => "@" + x).join(" ")}\n  ${m.text.replace(/\n/g, "\n  ")}`);
+}
+
+function cmdWhoami() {
+  const n = process.env.BOTS_BOT;
+  if (!n) die("not inside a bot (BOTS_BOT is not set)");
+  const b = needBot(n);
+  console.log(`You are @${b.name} (${b.agent}, role ${b.role}). Workdir: ${b.workdir}`);
+  for (const gn of b.groups) {
+    const g = group(gn);
+    if (!g) continue;
+    console.log(`\n#${g.name}${g.paused ? " (paused)" : ""}, lead @${g.lead}`);
+    for (const m of g.members) { const x = bot(m); console.log(`  @${m}${m === b.name ? " (you)" : ""} — ${x?.role ?? "?"}`); }
+  }
+}
+
+function status() {
+  const live = terminalsByName();
+  const state = readJson(p("router-state.json"), { queue: {}, daily: {} });
+  const r = live["bots-router"];
+  return {
+    home: HOME,
+    router: r ? { address: r.address, state: r.state === "live" && !routerAlive() ? "stalled" : r.state } : null,
+    groups: groups().map((g) => {
+      const { msgs, lines } = readChat(g.name);
+      const human = [...msgs].reverse().find((m) => m.from !== "human" && (m.to ?? []).includes("human"));
+      return { ...g, today: state.daily?.[today()]?.[g.name] ?? 0, messages: lines,
+        lastHuman: human ? { id: human.id, from: human.from, text: human.text.slice(0, 200) } : null };
+    }),
+    bots: bots().map((b) => {
+      const t = live[`bot-${b.name}`];
+      return { ...b, terminal: t ? { address: t.address, state: t.state, status: t.status ?? null, agent: t.agent ?? null } : null,
+        queued: state.queue?.[b.name]?.length ?? 0 };
+    }),
+  };
+}
+
+function cmdList({ opt }) {
+  const s = status();
+  if (opt.json) return console.log(JSON.stringify(s));
+  console.log(`router: ${s.router ? `${s.router.address} ${s.router.state}` : "not running"}`);
+  for (const g of s.groups) console.log(`#${g.name}${g.paused ? " (paused)" : ""} lead @${g.lead}, ${g.today}/${g.dailyMessages} today, max hops ${g.maxHops}`);
+  for (const b of s.bots) {
+    const t = b.terminal;
+    console.log(`@${b.name} ${b.agent}/${b.role} ${t ? `${t.address} ${t.status ?? t.state}` : "down"}${b.paused ? " paused" : ""}${b.queued ? ` ${b.queued} queued` : ""}`);
+  }
+}
+
+const argv = process.argv.slice(2);
+const cmd = argv.shift();
+const args = parseArgs(argv);
+switch (cmd) {
+  case "new-bot": cmdNewBot(args); break;
+  case "new-group": cmdNewGroup(args); break;
+  case "start": cmdStart(args); break;
+  case "stop": cmdStop(args); break;
+  case "pause": cmdPause(args, true); break;
+  case "resume": cmdPause(args, false); break;
+  case "say": cmdSay(args); break;
+  case "log": cmdLog(args); break;
+  case "whoami": cmdWhoami(); break;
+  case "refresh-roles": for (const b of bots()) { writeRoleFiles(b, roleTemplate(b.role)); console.log(`@${b.name}: role files rewritten`); } break;
+  case "list": case "status": cmdList(args); break;
+  case "router": router(); break;
+  default: console.log(USAGE); if (cmd && cmd !== "help" && cmd !== "--help") process.exit(1);
+}
