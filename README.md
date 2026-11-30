@@ -31,8 +31,9 @@ Bots tab to peek at its terminal and answer. Afterwards they resume on their own
 
 ## Use
 
-- Write in the Bots tab. A message without a mention goes to the lead; `@dev`, `@all` address
-  bots. Bots answer with `bots say <group> "…"`.
+- Write in the Bots tab. Your messages go to the lead only, even when they mention other bots;
+  the lead hands work on. Bots answer with `bots say <group> "…"`. To talk to one bot directly,
+  click it and type into its terminal.
 - `@human` messages and limit warnings show as notifications.
 - ⏸ pauses a group (nothing is delivered); `bots pause <bot>` pauses one bot.
 - Click a bot to peek at its terminal; it is a normal agent session you can type into.

@@ -83,6 +83,8 @@ function appendChat(g, m) {
   return msg;
 }
 function recipients(g, from, text) {
+  // The person talks to the lead; mentions in their text describe the plan, the lead hands off.
+  if (from === "human") return [g.lead];
   const members = g.members;
   const named = new Set();
   for (const [, n] of text.matchAll(/@([a-z0-9][a-z0-9_-]*)/gi)) {

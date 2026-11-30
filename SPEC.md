@@ -8,8 +8,8 @@ loop. Bots are coding agents (Claude Code, Codex, pi) in kept herdr-core termina
 
 - A **bot** is a named agent with a role, its own folder and memory, that keeps running and comes
   back after a reboot with its context (`--continue` / resume).
-- A **group** is a chat of 2–6 bots plus the human. A message that names `@bot` reaches that bot;
-  `@all` reaches everyone in the group.
+- A **group** is a chat of 2–6 bots plus the human. A bot's message that names `@bot` reaches
+  that bot; `@all` reaches everyone in the group. The human's messages go to the lead only.
 - Bots run on a host machine (any herdr-core machine from `hc machine ls`) and keep working
   while the Mac is off. The Mac only shows the UI.
 - Each bot picks its agent: `claude`, `codex` or `pi`.
@@ -65,7 +65,8 @@ terminal does not.
   "text": "Implement the login form, ask @reviewer when done.", "hop": 2, "reply": "m41" }
 ```
 - `from`: a bot name or `human`. `to`: names from `@mentions` (`@all` → every member but the
-  sender). No mention from a bot → to the group lead; from the human → to the lead.
+  sender). No mention from a bot → to the group lead. From the human → always the lead only, mentions
+  or not (the lead plans and hands off).
 - `hop`: the reply chain length. The human resets it to 0; each bot reply is `parent.hop + 1`.
 
 ### CLI `bots` (on the host, Node, no deps)

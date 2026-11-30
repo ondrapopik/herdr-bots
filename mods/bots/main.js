@@ -27,7 +27,7 @@ export default class Bots extends View {
     this.busy = false;
     this.sending = false;
     this.lastChatId = null;
-    this.input = InputState.new({ placeholder: "Message… @bot, @all (Enter sends)" });
+    this.input = InputState.new({ placeholder: "Message to the lead… (Enter sends)" });
     this.input.on("submit", (_e, cx) => this.send(cx));
     this.scroll = ScrollHandle.new();
     try { this.seen = JSON.parse(localStorage.getItem("seenHuman") || "{}"); } catch { this.seen = {}; }
