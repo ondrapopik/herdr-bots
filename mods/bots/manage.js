@@ -24,7 +24,8 @@ export class Manager {
     this.hops = InputState.new({ placeholder: "6" });
     this.daily = InputState.new({ placeholder: "200" });
     this.workdir = InputState.new({ placeholder: "~/project" });
-    this.role = TextareaState.new({ placeholder: "Who this bot is and how it works…", rows: 12 });
+    this.role = TextareaState.new({ placeholder: "Who this bot is and how it works…" });
+    this.role.set_auto_grow(12, 60);
     this.newName = InputState.new({ placeholder: "name (a-z 0-9 - _)" });
     this.newWorkdir = InputState.new({ placeholder: "workdir, e.g. ~/project" });
     this.newAgent = "claude";
@@ -82,7 +83,7 @@ export class Manager {
   // ---------- render ----------
   render(t) {
     const g = this.group();
-    const col = v_flex().id("bots-manage").w(340).flex_none().h_full().min_h(0).border_l(1).border_color(t.border)
+    const col = v_flex().id("bots-manage").size_full().min_w(0).min_h(0).border_l(1).border_color(t.border)
       .bg(t.chrome ?? t.surface);
     col.child(h_flex().h(40).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
       .child(div().font_semibold().child("Manage"))
@@ -185,7 +186,7 @@ export class Manager {
     if (this.confirm?.startsWith("m-tpl-")) body.child(div().text_size(11).text_color(t.blocked).child(`Click ${this.confirm.slice(6)} again to replace the role text.`));
     body.child(this.label(t, "Role text (the bot's AGENTS.md adds how to talk to the group)"));
     body.child(div().rounded(5).border_1().border_color(t.input ?? t.border).bg(t.background).p(6)
-      .child(Textarea.new(this.role).w_full().h(220).text_size(12).text_color(t.foreground)));
+      .child(Textarea.new(this.role).w_full().text_size(12).text_color(t.foreground)));
     body.child(h_flex().gap(6).mt(4).items_center()
       .child(this.primary(t, "m-role", "Save role", (cx) => {
         const text = this.role.value();

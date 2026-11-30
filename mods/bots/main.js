@@ -5,7 +5,7 @@
 // This mod only shows them: it runs the `bots` CLI there through `exec(..., { on })`.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, TextView, ScrollHandle, h_resizable, resizable_panel } from "gpui-base";
 import { exec, theme, run, notify, checking, shared, spaces, readTextFile, appHome } from "herdr";
 import { Manager } from "./manage.js";
 
@@ -144,8 +144,13 @@ export default class Bots extends View {
     const t = theme();
     return h_flex().id("bots-root").size_full().bg(t.surface ?? t.background).text_size(13).text_color(t.foreground)
       .child(this.sidebar(t))
-      .child(this.chatView(t))
-      .when(this.manage && Boolean(this.status), (el) => el.child(this.mgr.render(t)));
+      // With Manage open, chat and Manage share a draggable divider; Herdr keeps the width
+      // under the group's id. Closed, the chat takes the whole width.
+      .child(this.manage && this.status
+        ? h_resizable("bots-chat-manage").flex_1().min_w(0).h_full()
+          .child(resizable_panel().child(this.chatView(t)))
+          .child(resizable_panel().size(400).size_range(280, 1600).child(this.mgr.render(t)))
+        : this.chatView(t));
   }
 
   button(t, id, label, onClick, tip) {
