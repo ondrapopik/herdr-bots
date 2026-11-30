@@ -161,7 +161,7 @@ export class Manager {
       .child(this.field(t, this.hops, 56)).child(this.field(t, this.daily, 72)).child(div().flex_1())
       .child(this.primary(t, "m-limits", "Save", (cx) => this.run(cx, 'bots set-group "$1" --max-hops "$2" --daily "$3"',
         [g.name, this.hops.value().trim(), this.daily.value().trim()], `#${g.name}: limits`))));
-    body.child(h_flex().mt(6).child(this.danger(t, `m-rmg-${g.name}`, "Remove group", "Click again to remove",
+    body.child(h_flex().mt(6).child(this.danger(t, `m-rmg-${g.name}`, "Remove group", "Again: remove and stop its bots",
       (cx) => this.run(cx, 'bots rm-group "$1"', [g.name], `#${g.name} removed`))));
   }
 

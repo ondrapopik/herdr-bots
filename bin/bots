@@ -325,7 +325,7 @@ const USAGE = `bots — groups of persistent agent bots in herdr
 
   bots new-bot <name> --agent claude|codex|pi --role <role|file> [--workdir <dir>] [--permissions workdir|ask|full]
   bots new-group <group> <bot>... [--lead <bot>] [--max-hops 6] [--daily 200]
-  bots start [<bot>...]          start bots (all when none given) and the router
+  bots start [<bot>...]          start bots (all in a group when none given) and the router
   bots stop <bot>...             end a bot's terminal
   bots pause|resume <group|bot>
   bots say <group> [--from <bot>|human] <text>
@@ -337,7 +337,8 @@ const USAGE = `bots — groups of persistent agent bots in herdr
   bots set-bot <bot> [--agent] [--permissions] [--workdir]
   bots set-group <group> [--lead <bot>] [--members a,b,c] [--max-hops N] [--daily N]
   bots restart <bot>...          stop and start (applies role and settings changes)
-  bots rm-bot <bot> | bots rm-group <group>   moved to ~/.herdr-bots/trash
+  bots rm-bot <bot> | bots rm-group <group>   moved to ~/.herdr-bots/trash; rm-group stops
+                                 its bots unless they are in another group
   bots roles                     role templates (JSON)
   bots list | bots status --json
   bots router                    the delivery loop (bots start runs it)
@@ -386,7 +387,7 @@ function cmdStart({ pos }) {
   fs.mkdirSync(HOME, { recursive: true });
   const live = terminalsByName();
   console.log(startRouter(live));
-  const list = pos.length ? pos.map(needBot) : bots();
+  const list = pos.length ? pos.map(needBot) : bots().filter((b) => b.groups.length);  // a bot without a group waits
   for (const b of list) console.log(startBot(b, live));
 }
 
@@ -520,10 +521,21 @@ function cmdRmBot({ pos }) {
   console.log(`@${b.name}: removed (${toTrash(p("bots", b.name), b.name)})`);
 }
 
+// Removing a group stops its bots' terminals, except bots still working in another group.
 function cmdRmGroup({ pos }) {
   const g = needGroup(pos[0]);
-  for (const b of bots()) if (b.groups.includes(g.name)) { b.groups = b.groups.filter((x) => x !== g.name); saveBot(b); }
+  const live = terminalsByName();
+  const stopped = [], kept = [];
+  for (const b of bots()) {
+    if (!b.groups.includes(g.name)) continue;
+    b.groups = b.groups.filter((x) => x !== g.name); saveBot(b);
+    if (b.groups.length) { kept.push(b.name); continue; }
+    const t = live[`bot-${b.name}`];
+    if (t) { hc(["kill", t.address]); hc(["rm", t.address]); stopped.push(b.name); }
+  }
   console.log(`#${g.name}: removed (${toTrash(p("groups", g.name), "group-" + g.name)})`);
+  if (stopped.length) console.log(`stopped ${stopped.map((x) => "@" + x).join(", ")}`);
+  if (kept.length) console.log(`still running for other groups: ${kept.map((x) => "@" + x).join(", ")}`);
 }
 
 function cmdLog({ pos, opt }) {

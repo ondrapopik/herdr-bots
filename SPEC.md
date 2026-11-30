@@ -127,7 +127,8 @@ terminal does not.
 - Manage column (`manage.js`): group lead, members, limits, remove; a bot's agent, permissions,
   workdir, role text (`bots/<b>/role.md`, from a template, editable; `AGENTS.md` = role + protocol),
   restart, remove; new bot (joins the group and starts); new group. Every change is a `bots`
-  command; removing moves the folder to `trash/`.
+  command; removing moves the folder to `trash/`. Removing a group stops its bots' terminals unless
+  a bot is in another group; `bots start` without names starts only bots that are in a group.
 - Notify on `@human` and on a bot `blocked`.
 - Host: shared state `bots.host`, else `config.json` next to the installed mod (written by
   `install.sh` from `config.sh`; neither is in git).
