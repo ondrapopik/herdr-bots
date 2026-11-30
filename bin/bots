@@ -252,10 +252,28 @@ function router() {
   }
 
   function deliver() {
+    const inflight = (state.inflight ??= {});
     const waiting = Object.entries(state.queue).filter(([, q]) => q.length);
-    if (!waiting.length) return;
+    if (!waiting.length && !Object.keys(inflight).length) return;
     const live = terminalsByName();
-    for (const [name, q] of waiting) {
+
+    // A delivery is handled once the bot finished a turn in the same terminal. If the terminal
+    // changed first (restart, crash), the bot lost that turn: queue the messages again, first.
+    for (const [name, f] of Object.entries(inflight)) {
+      const t = live[`bot-${name}`];
+      if (t && t.address === f.address) {
+        const free = t.status === "idle" || t.status === "done";
+        // safety net: a turn counter that never moves must not block the bot forever
+        if (free && ((t.turn ?? 0) > f.turn || Date.now() - (f.at ?? 0) > 2 * 3600e3)) delete inflight[name];
+        continue;
+      }
+      if (!t || t.state !== "live") continue;  // down: wait until it is back
+      state.queue[name] = [...f.msgs.map((m) => ({ ...m, again: true })), ...(state.queue[name] ?? []).filter((m) => !f.msgs.some((x) => x.id === m.id && x.group === m.group))];
+      delete inflight[name];
+      log(`↻ @${name}: restarted during ${f.msgs.map((m) => m.id).join(", ")}, queued again`);
+    }
+
+    for (const [name, q] of Object.entries(state.queue).filter(([, q]) => q.length)) {
       const b = bot(name);
       if (!b) { delete state.queue[name]; continue; }
       if (b.paused) continue;
@@ -264,12 +282,14 @@ function router() {
       const t = live[`bot-${name}`];
       // "done" = finished while nobody looked; as free as "idle" (which it becomes once seen)
       if (!t || t.state !== "live" || (t.status !== "idle" && t.status !== "done")) continue;
-      const body = ready.map((m) => `[bots] #${m.group} from @${m.from} (${m.id}, hop ${m.hop}):\n${m.text}`).join("\n\n");
+      if (inflight[name]) continue;  // still on its last delivery
+      const body = ready.map((m) => `[bots] #${m.group} from @${m.from} (${m.id}, hop ${m.hop})${m.again ? " — again: you were restarted while working on this; check what is already done (git log, bots log) and continue" : ""}:\n${m.text}`).join("\n\n");
       const gs = [...new Set(ready.map((m) => m.group))];
       const text = `${body}\n\n(Reply with: bots say ${gs[0]} "..." — mention @name to hand off, @human to ask the person.)`;
       const r = hc(t.status === "idle" ? ["send", "--if", "idle", t.address, text] : ["send", t.address, text]);
       if (r.code === 0) {
         state.queue[name] = q.filter((m) => !ready.includes(m));
+        inflight[name] = { address: t.address, turn: t.turn ?? 0, at: Date.now(), msgs: ready.map(({ again, ...m }) => m) };
         log(`→ @${name}: ${ready.map((m) => m.id).join(", ")}`);
       }
     }

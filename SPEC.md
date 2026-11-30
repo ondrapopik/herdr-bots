@@ -105,6 +105,9 @@ terminal does not.
     `system` message into the chat saying why;
   - queue it; deliver with `hc send --if idle bot-<b> "<from @group>: text (reply with bots say <group> …)"`;
     a busy bot gets the queue merged into one message when it turns idle (`hc wait` or poll status).
+- In flight: after a delivery the router remembers the bot's terminal and turn; the delivery is
+  done when that terminal finishes a turn. If the terminal changes first (restart, crash), the
+  messages are queued again, first, marked as a continuation.
 - Restart recovery: on start, `bots start --all` re-runs bots whose terminal lost its program
   (keep left a shell) using the resume command.
 - `@human` messages: no delivery, the mod notifies.
